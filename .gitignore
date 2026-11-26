@@ -1,0 +1,17 @@
+# Entorno de Python
+.venv/
+__pycache__/
+*.pyc
+
+# Salidas de cada ejecución (la traza de ejemplo vive en ejemplos/)
+trazas/
+salidas/
+
+# Editor / sistema
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Configuración local de Claude Code
+.claude/settings.local.json

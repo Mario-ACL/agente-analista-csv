@@ -1,0 +1,20 @@
+{
+  "crecimiento_por_region_%": {
+    "Centro": 1.4,
+    "Norte": 24.2,
+    "Occidente": -7.8,
+    "Oriente": 32.3,
+    "Sur": -2.7
+  },
+  "region_mayor_crecimiento": "Oriente",
+  "producto_top_q2_en_esa_region": "Monitor",
+  "ingreso_producto_top": 461510000,
+  "top3_vendedores_por_ingreso": {
+    "Ana Gómez": 1201888000,
+    "Andrés Gil": 1194480500,
+    "Jorge Díaz": 1156348500
+  },
+  "mes_con_mas_unidades_electronica": 5,
+  "unidades_ese_mes": 1165,
+  "ingreso_total_semestre": 11224470500
+}
