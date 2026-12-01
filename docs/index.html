@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Un agente mínimo que analiza datos de verdad</title>
+  <meta name="description" content="Agente ReAct en Python puro con Ollama: analista de datos sobre un CSV sucio, con herramientas, guardrails y traza visible.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2315171c'/%3E%3Cpath d='M9 11l5 5-5 5M16 21h7' stroke='%2367d4f0' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="estilos.css">
+</head>
+<body>
+<main id="escenario">
+
+  <!-- 1 · PORTADA ======================================================= -->
+  <section class="slide portada" data-titulo="Portada">
+    <div class="columnas">
+      <div>
+        <p class="kicker">Maestría en PLN · Agentes con herramientas</p>
+        <h1>Un agente mínimo que analiza datos de verdad</h1>
+        <p class="lead">Un bucle ReAct en Python puro, un modelo local de 9B y tres herramientas para responder preguntas sobre un CSV sucio de 5.000 filas.</p>
+        <p class="firma"><strong>Mario-ACL</strong> · github.com/Mario-ACL/agente-analista-csv</p>
+      </div>
+      <div class="mini-term" aria-label="Fragmento de una traza real del agente">
+        <div class="cab">── Paso 5/12 ──────────────────────</div>
+        <div class="a">🔧 ejecutar_python</div>
+        <div class="r">❌ ValueError: Length of values (5) does</div>
+        <div class="r">&nbsp;&nbsp;&nbsp;not match length of index (10)</div>
+        <div class="g">&nbsp;&nbsp;&nbsp;→ se le devuelve al modelo</div>
+        <div class="cab">── Paso 6/12 ──────────────────────</div>
+        <div class="m">💭 El error es porque estoy asignando</div>
+        <div class="m">&nbsp;&nbsp;&nbsp;valores de una columna filtrada…</div>
+        <div class="a">🔧 ejecutar_python</div>
+        <div class="v">📤 ORIENTE  Q1 1.004.878.000</div>
+        <div class="v">&nbsp;&nbsp;&nbsp;        Q2 1.329.617.000</div>
+        <div class="cab">── Paso 9/12 ──────────────────────</div>
+        <div class="v">✅ Oriente creció 32,32 %; su producto</div>
+        <div class="v">&nbsp;&nbsp;&nbsp;estrella en Q2 fue el Monitor.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2 · PROBLEMA ====================================================== -->
+  <section class="slide problema" data-titulo="El problema">
+    <p class="kicker">El problema</p>
+    <h2>Un solo prompt no alcanza</h2>
+    <div class="rejilla">
+      <div>
+        <div class="pregunta">
+          <span class="quien">La pregunta</span>
+          ¿Qué región creció más en ingresos entre el primer y el segundo trimestre, cuál fue su producto estrella y me guardas un resumen?
+        </div>
+        <ul class="razones">
+          <li><span class="n">1</span><span><b>No ve el archivo.</b> Si le pegas un pedazo, ve 30 de 5.000 filas.</span></li>
+          <li><span class="n">2</span><span><b>No puede sumar de memoria</b> miles de filas con exactitud.</span></li>
+          <li><span class="n">3</span><span><b>Los datos están sucios:</b> un cálculo ingenuo da cifras falsas que parecen correctas.</span></li>
+        </ul>
+      </div>
+      <div>
+        <p class="titulo-bloque">Así se ve <code>datos/ventas.csv</code></p>
+        <table class="datos">
+          <thead><tr><th>fecha</th><th>region</th><th>producto</th><th>cant.</th><th>precio_unitario</th><th>descuento</th></tr></thead>
+          <tbody>
+            <tr><td>2026-01-01</td><td>Norte</td><td>Audífonos</td><td>1</td><td>180000</td><td>0.15</td></tr>
+            <tr><td class="sucio">01/01/2026</td><td>Occidente</td><td>Audífonos</td><td>5</td><td class="sucio">$180.000</td><td>0.15</td></tr>
+            <tr><td>2026-01-01</td><td>Sur</td><td>Escritorio</td><td>2</td><td>1150000</td><td class="sucio"> </td></tr>
+            <tr><td class="sucio">01/01/2026</td><td class="sucio">sur</td><td>Cafetera</td><td>5</td><td>450000</td><td>0.1</td></tr>
+            <tr><td>2026-01-01</td><td class="sucio">ORIENTE</td><td>Cafetera</td><td>1</td><td class="sucio">$450.000</td><td>0.0</td></tr>
+          </tbody>
+        </table>
+        <div class="trampas">
+          <span>Fechas en dos formatos (día primero)</span>
+          <span>25 variantes de 5 regiones</span>
+          <span>Precios guardados como texto</span>
+          <span>382 descuentos vacíos</span>
+        </div>
+        <div class="sin-agencia">
+          <span class="etiqueta">Prompt directo · mismo modelo, sin herramientas</span>
+          <blockquote id="cita-sin-agencia">“Lo siento, pero no es posible responder a tu pregunta con los datos proporcionados.”</blockquote>
+          <div class="respuesta-vivo md" id="respuesta-sin-agencia" hidden></div>
+          <div class="acciones" id="acciones-sin-agencia" hidden>
+            <button class="btn" id="btn-sin-agencia">▶ Probar en vivo</button>
+            <span class="tenue" id="estado-sin-agencia" style="font-size:13px"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3 · ARQUITECTURA ================================================== -->
+  <section class="slide arquitectura" data-titulo="Arquitectura">
+    <p class="kicker">Arquitectura</p>
+    <h2>ReAct con tool calling, sin frameworks</h2>
+    <div class="rejilla">
+      <div class="diagrama">
+        <svg viewBox="0 0 740 430" role="img" aria-label="Diagrama del bucle: la pregunta entra al LLM; si pide una herramienta pasa por los guardrails, se ejecuta y la observación vuelve al LLM; si no, responde.">
+          <defs>
+            <marker id="punta" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#55555c"/></marker>
+            <marker id="punta-obs" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#24813a"/></marker>
+          </defs>
+
+          <!-- Pregunta -->
+          <rect class="caja-pill" x="10" y="31" width="120" height="44" rx="22"/>
+          <text class="tb" x="70" y="58" text-anchor="middle">Pregunta</text>
+          <line class="flecha" x1="130" y1="53" x2="176" y2="53" marker-end="url(#punta)"/>
+
+          <!-- LLM -->
+          <rect class="caja-llm" x="180" y="18" width="240" height="70" rx="10"/>
+          <text class="t" x="300" y="47" text-anchor="middle">LLM · qwen3.5 9B</text>
+          <text class="ts" x="300" y="68" text-anchor="middle">Ollama · ¿actuar o responder?</text>
+
+          <!-- Respuesta -->
+          <line class="flecha" x1="420" y1="53" x2="556" y2="53" marker-end="url(#punta)"/>
+          <text class="et" x="488" y="44" text-anchor="middle">sin tool_call</text>
+          <rect x="560" y="31" width="150" height="44" rx="22" fill="#24813a"/>
+          <text class="tb" x="635" y="58" text-anchor="middle">Respuesta final</text>
+
+          <!-- LLM -> Guardrails -->
+          <line class="flecha" x1="300" y1="88" x2="300" y2="166" marker-end="url(#punta)"/>
+          <text class="et" x="310" y="132">tool_call (JSON)</text>
+
+          <!-- Guardrails -->
+          <rect class="caja-guard" x="180" y="170" width="240" height="64" rx="10"/>
+          <text class="t" x="300" y="197" text-anchor="middle">Guardrails</text>
+          <text class="ts" x="300" y="218" text-anchor="middle">12 pasos · errores · pausa humana</text>
+
+          <!-- Guardrails -> herramientas -->
+          <polyline class="flecha" points="420,202 450,202"/>
+          <line class="flecha" x1="450" y1="168" x2="450" y2="308"/>
+          <line class="flecha" x1="450" y1="168" x2="476" y2="168" marker-end="url(#punta)"/>
+          <line class="flecha" x1="450" y1="238" x2="476" y2="238" marker-end="url(#punta)"/>
+          <line class="flecha" x1="450" y1="308" x2="476" y2="308" marker-end="url(#punta)"/>
+
+          <!-- Herramientas -->
+          <rect class="caja" x="480" y="140" width="220" height="56" rx="8"/>
+          <rect x="480" y="140" width="4" height="56" fill="#2f54d4"/>
+          <text class="tipo" x="496" y="160">LECTURA</text>
+          <text class="tm" x="496" y="182">inspeccionar_csv</text>
+
+          <rect class="caja" x="480" y="210" width="220" height="56" rx="8"/>
+          <rect x="480" y="210" width="4" height="56" fill="#24813a"/>
+          <text class="tipo" x="496" y="230">CÁLCULO</text>
+          <text class="tm" x="496" y="252">ejecutar_python</text>
+
+          <rect class="caja" x="480" y="280" width="220" height="56" rx="8"/>
+          <rect x="480" y="280" width="4" height="56" fill="#b86200"/>
+          <text class="tipo" x="496" y="300">ESCRITURA · CRÍTICA</text>
+          <text class="tm" x="496" y="322">guardar_reporte</text>
+
+          <!-- Observación de vuelta al LLM -->
+          <line class="flecha-obs" x1="700" y1="168" x2="722" y2="168"/>
+          <line class="flecha-obs" x1="700" y1="238" x2="722" y2="238"/>
+          <line class="flecha-obs" x1="700" y1="308" x2="722" y2="308"/>
+          <polyline class="flecha-obs" points="722,168 722,385 150,385 150,75 176,75" marker-end="url(#punta-obs)"/>
+          <text class="et-obs" x="436" y="406" text-anchor="middle">observación: resultado o error → se agrega al historial</text>
+        </svg>
+      </div>
+      <div class="herramientas">
+        <div class="herr lectura">
+          <div class="tipo">LECTURA</div>
+          <div class="nombre">inspeccionar_csv</div>
+          <p>Columnas, tipos, nulos y los valores tal como están escritos. Solo lee dentro de <code>datos/</code>.</p>
+        </div>
+        <div class="herr calculo">
+          <div class="tipo">CÁLCULO</div>
+          <div class="nombre">ejecutar_python</div>
+          <p>Corre el código pandas que escribe el modelo en un subproceso, con timeout de 20 s y salida recortada.</p>
+        </div>
+        <div class="herr escritura">
+          <div class="tipo">ESCRITURA · ACCIÓN CRÍTICA</div>
+          <div class="nombre">guardar_reporte</div>
+          <p>Escribe el resumen en <code>salidas/</code>, pero solo si un humano lo aprueba.</p>
+        </div>
+        <p class="nota-pie">Python puro + <code>ollama</code> + <code>pandas</code>. Sin LangGraph, CrewAI ni similares.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4 · BUCLE Y GUARDRAILS ============================================ -->
+  <section class="slide bucle" data-titulo="El bucle">
+    <p class="kicker">Mecanismos de control</p>
+    <h2>El bucle completo cabe en una pantalla</h2>
+    <div class="rejilla">
+<pre class="codigo"><span class="g1"><span class="kw">for</span> paso <span class="kw">in</span> <span class="fn">range</span>(<span class="nu">1</span>, MAX_PASOS + <span class="nu">1</span>):</span>                               <span class="insignia i1">1</span>
+    msg = ollama.<span class="fn">chat</span>(model=MODELO, messages=mensajes,
+                      tools=ESQUEMAS, think=<span class="kw">True</span>).message
+    mensajes.<span class="fn">append</span>(msg)
+    <span class="kw">if not</span> msg.tool_calls:          <span class="cm"># el modelo decidió terminar</span>
+        <span class="kw">return</span> msg.content
+
+    <span class="kw">for</span> tc <span class="kw">in</span> msg.tool_calls:
+        nombre, args = tc.function.name, tc.function.arguments
+        aprobada = <span class="kw">True</span>
+        <span class="g3"><span class="kw">if</span> nombre <span class="kw">in</span> CRITICAS:</span>                                     <span class="insignia i3">3</span>
+            aprobada = <span class="fn">aprobador</span>(nombre, args)  <span class="cm"># pausa humana</span>
+        <span class="g2">obs, error = <span class="fn">ejecutar_herramienta</span>(nombre, args, aprobada)</span>  <span class="insignia i2">2</span>
+        errores = errores + <span class="nu">1</span> <span class="kw">if</span> error <span class="kw">else</span> <span class="nu">0</span>
+        mensajes.<span class="fn">append</span>({<span class="st">"role"</span>: <span class="st">"tool"</span>, <span class="st">"content"</span>: obs})
+
+    <span class="g2"><span class="kw">if</span> errores &gt;= MAX_ERRORES_SEGUIDOS:</span>                            <span class="insignia i2">2</span>
+        <span class="kw">return</span> <span class="fn">abortar</span>(<span class="st">"errores seguidos"</span>)
+<span class="g1"><span class="kw">return</span> <span class="fn">abortar</span>(<span class="st">"límite de pasos"</span>)</span>                                  <span class="insignia i1">1</span>
+<span class="cm"># versión simplificada de agente.py (~250 líneas con la traza)</span></pre>
+      <div class="guardrails">
+        <div class="guard">
+          <span class="insignia i1">1</span>
+          <div><h3>Límite de pasos</h3><p>Máximo 12 vueltas del bucle. Si no termina, se corta: nunca hay un bucle infinito.</p></div>
+        </div>
+        <div class="guard">
+          <span class="insignia i2">2</span>
+          <div><h3>Errores como observación</h3><p>Si una herramienta falla o el modelo la llama mal, el error vuelve al modelo como texto para que corrija. Tres errores seguidos: se aborta.</p></div>
+        </div>
+        <div class="guard">
+          <span class="insignia i3">3</span>
+          <div><h3>Human-in-the-Loop</h3><p>Escribir archivos exige aprobación explícita. Si el humano rechaza, el modelo sigue sin esa acción.</p></div>
+        </div>
+        <p class="nota-pie">Cada evento queda en consola y en <code>trazas/*.jsonl</code>: es lo que reproduce la siguiente diapositiva.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5 · DEMO ========================================================== -->
+  <section class="slide demo" data-titulo="Demo">
+    <div class="cabecera">
+      <h2>Demo: la traza del agente, paso a paso</h2>
+      <span class="estado-vivo" id="estado-vivo">Buscando servidor local…</span>
+    </div>
+    <div class="controles">
+      <div class="fuentes" id="fuentes" role="tablist" aria-label="Fuente de la traza"></div>
+      <span class="separador"></span>
+      <span id="controles-replay" style="display:flex;gap:8px">
+        <button class="btn primario" id="btn-play" title="Reproducir o pausar (barra espaciadora)">▶ Reproducir</button>
+        <button class="btn" id="btn-siguiente" title="Siguiente evento (tecla N)">Paso ⏭</button>
+        <button class="btn" id="btn-reiniciar" title="Reiniciar">↺</button>
+        <button class="btn" id="btn-velocidad" title="Velocidad de reproducción">1×</button>
+      </span>
+      <button class="btn" id="btn-menos" title="Texto más pequeño">A−</button>
+      <button class="btn" id="btn-mas" title="Texto más grande">A+</button>
+    </div>
+    <div class="barra-vivo" id="barra-vivo">
+      <input type="text" id="pregunta-vivo" aria-label="Pregunta para el agente">
+      <label><input type="checkbox" id="pensar-vivo" checked> razonamiento</label>
+      <button class="btn primario" id="btn-ejecutar">● Ejecutar en vivo</button>
+      <button class="btn peligro" id="btn-detener" disabled>Detener</button>
+    </div>
+    <div class="descripcion-traza" id="descripcion-traza"></div>
+    <div class="area-demo">
+      <div class="consola" id="consola" aria-live="polite"></div>
+      <aside class="estado" aria-label="Estado del agente">
+        <div><h4>Fase</h4><div class="fase" id="fase">En espera</div></div>
+        <div><h4>Paso</h4><div class="grande" id="paso-actual">0 <small>/ 12</small></div><div class="puntos-barra" id="barra-pasos"></div></div>
+        <div><h4>Errores seguidos</h4><div class="grande" id="errores">0 <small>/ 3</small></div><div class="puntos-barra errores" id="barra-errores"></div></div>
+        <div><h4>Herramientas usadas</h4><ul class="contadores" id="contadores"></ul></div>
+        <div><h4>Tiempo del agente</h4><div class="grande" id="tiempo">0 <small>s</small></div></div>
+        <div class="progreso-replay" id="progreso"></div>
+      </aside>
+    </div>
+    <input type="file" id="archivo-traza" accept=".jsonl,.json,.txt" hidden>
+  </section>
+
+  <!-- 6 · RESULTADOS ==================================================== -->
+  <section class="slide resultados" data-titulo="Resultados">
+    <p class="kicker">Resultados</p>
+    <h2>¿Acertó? Comparado contra la respuesta calculada</h2>
+    <table class="comparacion">
+      <thead><tr><th></th><th>Región</th><th>Crecimiento Q1→Q2</th><th>Producto top Q2</th><th>Ingreso del producto</th><th>Filas usadas</th></tr></thead>
+      <tbody>
+        <tr><td>Prompt directo<span class="sub">sin herramientas</span></td><td class="mal" colspan="4">No pudo responder: solo veía 30 filas</td><td class="mal">30 / 5.000</td></tr>
+        <tr><td>Agente v1<span class="sub">sin regla de verificación</span></td><td class="bien">Oriente</td><td class="mal">+36,4 %</td><td class="bien">Monitor</td><td class="mal">$337.297.500</td><td class="mal">3.504 / 5.000</td></tr>
+        <tr><td>Agente final<span class="sub">con regla de verificación</span></td><td class="bien">Oriente</td><td class="bien">+32,3 %</td><td class="bien">Monitor</td><td class="bien">$461.510.000</td><td class="bien">5.000 / 5.000</td></tr>
+        <tr class="verdad"><td>Respuesta correcta<span class="sub">calculada en generar_datos.py</span></td><td>Oriente</td><td>+32,3 %</td><td>Monitor</td><td>$461.510.000</td><td>5.000</td></tr>
+      </tbody>
+    </table>
+    <div class="metricas">
+      <div class="metrica"><div class="v">9 <small style="font-size:17px;color:var(--tinta-3)">/ 12</small></div><div class="k">pasos usados</div></div>
+      <div class="metrica"><div class="v">87 s</div><div class="k">con un modelo de 9B en una GPU de consumo</div></div>
+      <div class="metrica"><div class="v">6</div><div class="k">ejecuciones de código pandas</div></div>
+      <div class="metrica"><div class="v">1</div><div class="k">error que el agente corrigió solo</div></div>
+    </div>
+    <div class="leccion">La v1 «acertó» la región con cifras falsas: las fechas <code>DD/MM/YYYY</code> quedaron vacías y perdió 1.496 filas sin notarlo. No lo arregló un modelo más grande, sino una regla en el prompt: <b>«comprueba que no perdiste filas»</b>.</div>
+  </section>
+
+  <!-- 7 · CIERRE ======================================================== -->
+  <section class="slide cierre" data-titulo="Cierre">
+    <p class="kicker">Cierre</p>
+    <h2>Lo que deja el ejercicio</h2>
+    <div class="rejilla">
+      <ul class="aprendizajes">
+        <li><b>La agencia está en el bucle, no en el modelo.</b> Un 9B local resuelve la tarea porque puede mirar, calcular y volver a intentar.</li>
+        <li><b>Los errores son información.</b> Devolverle el error al modelo sirve más que atraparlo y rendirse.</li>
+        <li><b>Verificar vale más que razonar.</b> El modelo no duda de sus propios resultados si nadie se lo pide.</li>
+        <li><b>Los guardrails son baratos.</b> Un límite de pasos, un timeout y una pausa humana cuestan pocas líneas.</li>
+      </ul>
+      <div class="caja-lateral">
+        <h3>Limitaciones</h3>
+        <ul>
+          <li>El subproceso con timeout no es un sandbox real (para eso: Docker).</li>
+          <li>Un modelo de 9B a veces gasta pasos de más.</li>
+          <li>Una sola tabla y preguntas acotadas.</li>
+        </ul>
+        <h3>Para correrlo</h3>
+<pre>python generar_datos.py
+python agente.py "tu pregunta"
+python servidor_demo.py   <span style="color:#6f7787"># demo en vivo</span></pre>
+        <p class="nota-pie" style="margin-top:12px">github.com/Mario-ACL/agente-analista-csv</p>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<nav id="navegacion" aria-label="Navegación de diapositivas">
+  <button id="btn-anterior" title="Anterior (←)">‹</button>
+  <span id="contador">1 / 7</span>
+  <button id="btn-posterior" title="Siguiente (→)">›</button>
+  <button id="btn-pantalla" title="Pantalla completa (F)">⛶</button>
+</nav>
+<div class="ayuda-teclas">← → diapositivas · F pantalla completa · en la demo: espacio reproduce, N avanza</div>
+
+<script src="trazas.js"></script>
+<script src="presentacion.js"></script>
+</body>
+</html>

@@ -92,6 +92,8 @@ def ejecutar_python(codigo: str) -> str:
     if r.returncode != 0:
         # Solo las últimas líneas del traceback: suficiente para que el modelo corrija
         error = "\n".join(r.stderr.strip().splitlines()[-6:])
+        # Rutas locales fuera del traceback: más corto para el modelo y sin datos del equipo en las trazas
+        error = error.replace(script, "<codigo>").replace(str(RAIZ) + "\\", "").replace(str(RAIZ) + "/", "")
         raise RuntimeError(f"El código falló:\n{error}")
     salida = r.stdout.strip()
     return _recortar(salida) if salida else "(El código corrió pero no imprimió nada. Usa print().)"

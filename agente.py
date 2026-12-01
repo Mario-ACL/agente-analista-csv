@@ -65,16 +65,23 @@ C = {"reset": "\033[0m", "gris": "\033[90m", "cian": "\033[96m", "magenta": "\03
 
 
 class Traza:
-    def __init__(self) -> None:
+    """Registra cada evento en un JSONL y, opcionalmente, lo pasa a un 'oyente'
+    (por ejemplo, el servidor de la presentación que lo transmite al navegador)."""
+
+    def __init__(self, oyente=None) -> None:
         carpeta = RAIZ / "trazas"
         carpeta.mkdir(exist_ok=True)
         self.archivo = carpeta / f"traza_{datetime.now():%Y%m%d_%H%M%S}.jsonl"
         self.inicio = time.time()
+        self.oyente = oyente
 
     def registrar(self, tipo: str, **datos) -> None:
         evento = {"t": round(time.time() - self.inicio, 2), "tipo": tipo, **datos}
+        linea = json.dumps(evento, ensure_ascii=False, default=str)
         with self.archivo.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(evento, ensure_ascii=False, default=str) + "\n")
+            f.write(linea + "\n")
+        if self.oyente:
+            self.oyente(json.loads(linea))  # copia serializable del evento
 
     @staticmethod
     def imprimir(color: str, icono: str, etiqueta: str, texto: str = "", max_lineas: int = 15) -> None:
@@ -92,22 +99,27 @@ def encabezado_paso(n: int) -> None:
 # --------------------------------------------------------------------------- #
 # Ejecución de herramientas con guardrails
 # --------------------------------------------------------------------------- #
-def pedir_aprobacion(nombre: str, args: dict, auto_aprobar: bool) -> bool:
-    print(f"{C['rojo']}{C['negrita']}⚠  Acción crítica: {nombre}{C['reset']}")
-    for k, v in args.items():
-        Traza.imprimir("gris", "  ", f"{k}:", v, max_lineas=20)
-    if auto_aprobar:
-        print(f"{C['amarillo']}   (--auto-aprobar activo: aprobada automáticamente){C['reset']}")
-        return True
-    respuesta = input(f"{C['rojo']}   ¿Aprobar esta acción? [s/n]: {C['reset']}").strip().lower()
-    return respuesta in {"s", "si", "sí", "y", "yes"}
+def aprobador_consola(auto_aprobar: bool):
+    """Devuelve la función que decide si se aprueba una acción crítica (pregunta en la terminal)."""
+
+    def aprobar(nombre: str, args: dict) -> bool:
+        print(f"{C['rojo']}{C['negrita']}⚠  Acción crítica: {nombre}{C['reset']}")
+        for k, v in args.items():
+            Traza.imprimir("gris", "  ", f"{k}:", v, max_lineas=20)
+        if auto_aprobar:
+            print(f"{C['amarillo']}   (--auto-aprobar activo: aprobada automáticamente){C['reset']}")
+            return True
+        respuesta = input(f"{C['rojo']}   ¿Aprobar esta acción? [s/n]: {C['reset']}").strip().lower()
+        return respuesta in {"s", "si", "sí", "y", "yes"}
+
+    return aprobar
 
 
-def ejecutar_herramienta(nombre: str, args: dict, auto_aprobar: bool) -> tuple[str, bool]:
+def ejecutar_herramienta(nombre: str, args: dict, aprobada: bool = True) -> tuple[str, bool]:
     """Devuelve (texto_observacion, hubo_error)."""
     if nombre not in HERRAMIENTAS:
         return f"ERROR: la herramienta '{nombre}' no existe. Disponibles: {list(HERRAMIENTAS)}", True
-    if nombre in CRITICAS and not pedir_aprobacion(nombre, args, auto_aprobar):
+    if nombre in CRITICAS and not aprobada:
         return "El usuario RECHAZÓ esta acción. No la repitas; continúa sin ella.", False
     try:
         return HERRAMIENTAS[nombre](**args), False
@@ -125,10 +137,16 @@ def llamar_modelo(mensajes: list, herramientas: list | None, pensar: bool):
                        think=pensar, options=OPCIONES_MODELO)
 
 
-def ejecutar_agente(pregunta: str, auto_aprobar: bool = False, pensar: bool = True) -> str | None:
-    traza = Traza()
+def ejecutar_agente(pregunta: str, auto_aprobar: bool = False, pensar: bool = True,
+                    oyente=None, aprobador=None, detener=None) -> str | None:
+    """oyente(evento): recibe cada evento de la traza (lo usa servidor_demo.py).
+    aprobador(nombre, args) -> bool: decide las acciones críticas (por defecto, pregunta en la terminal).
+    detener: threading.Event opcional para cancelar la ejecución entre pasos."""
+    traza = Traza(oyente)
+    aprobador = aprobador or aprobador_consola(auto_aprobar)
     mensajes = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": pregunta}]
-    traza.registrar("inicio", modelo=MODELO, pregunta=pregunta)
+    traza.registrar("inicio", modelo=MODELO, pregunta=pregunta, max_pasos=MAX_PASOS,
+                    max_errores=MAX_ERRORES_SEGUIDOS)
     print(f"{C['negrita']}🧑 Pregunta:{C['reset']} {pregunta}")
     print(f"{C['gris']}   modelo={MODELO} | max_pasos={MAX_PASOS} | traza={traza.archivo.name}{C['reset']}")
 
@@ -136,7 +154,11 @@ def ejecutar_agente(pregunta: str, auto_aprobar: bool = False, pensar: bool = Tr
     contador_herramientas: dict[str, int] = {}
 
     for paso in range(1, MAX_PASOS + 1):                       # GUARDRAIL 1: límite de pasos
+        if detener is not None and detener.is_set():
+            traza.registrar("abortado", motivo="cancelado", paso=paso)
+            return None
         encabezado_paso(paso)
+        traza.registrar("paso", paso=paso)
         t0 = time.time()
         respuesta = llamar_modelo(mensajes, ESQUEMAS, pensar)
         msg = respuesta.message
@@ -165,7 +187,12 @@ def ejecutar_agente(pregunta: str, auto_aprobar: bool = False, pensar: bool = Tr
             contador_herramientas[nombre] = contador_herramientas.get(nombre, 0) + 1
             Traza.imprimir("amarillo", "🔧", f"Llamada: {nombre}", _formatear_args(args), max_lineas=25)
 
-            observacion, hubo_error = ejecutar_herramienta(nombre, args, auto_aprobar)  # GUARDRAILS 2 y 3
+            aprobada = True
+            if nombre in CRITICAS:                                  # GUARDRAIL 3: Human-in-the-Loop
+                traza.registrar("aprobacion_pendiente", paso=paso, nombre=nombre, args=args)
+                aprobada = aprobador(nombre, args)
+                traza.registrar("aprobacion", paso=paso, nombre=nombre, aprobada=aprobada)
+            observacion, hubo_error = ejecutar_herramienta(nombre, args, aprobada)  # GUARDRAIL 2
             traza.registrar("herramienta", paso=paso, nombre=nombre, args=args,
                             error=hubo_error, resultado=observacion)
             if hubo_error:
@@ -202,16 +229,26 @@ def resumen(pasos: int, traza: Traza, contador: dict) -> None:
 # --------------------------------------------------------------------------- #
 # Contraste: el mismo modelo con UN solo prompt, sin herramientas
 # --------------------------------------------------------------------------- #
-def sin_herramientas(pregunta: str, pensar: bool) -> None:
+FILAS_MUESTRA = 30
+
+
+def responder_sin_herramientas(pregunta: str, pensar: bool) -> dict:
     """Lo que haría alguien pegando un pedazo del CSV en un chat: el modelo no ve el resto."""
     lineas = (RAIZ / "datos" / "ventas.csv").read_text(encoding="utf-8").splitlines()
-    muestra = "\n".join(lineas[:31])
-    prompt = (f"Te paso mi archivo de ventas (primeras 30 de {len(lineas) - 1} filas):\n\n{muestra}\n\n{pregunta}")
-    print(f"{C['negrita']}🧑 Prompt directo (sin herramientas, solo 30 de {len(lineas) - 1} filas):{C['reset']}")
-    print(f"{C['gris']}{pregunta}{C['reset']}\n")
+    muestra = "\n".join(lineas[: FILAS_MUESTRA + 1])
+    prompt = (f"Te paso mi archivo de ventas (primeras {FILAS_MUESTRA} de {len(lineas) - 1} filas):"
+              f"\n\n{muestra}\n\n{pregunta}")
     t0 = time.time()
     r = llamar_modelo([{"role": "user", "content": prompt}], None, pensar)
-    print(f"{C['amarillo']}🤖 Respuesta ({time.time() - t0:.0f} s):{C['reset']}\n{r.message.content}\n")
+    return {"respuesta": r.message.content, "segundos": round(time.time() - t0, 1),
+            "filas_vistas": FILAS_MUESTRA, "filas_totales": len(lineas) - 1}
+
+
+def sin_herramientas(pregunta: str, pensar: bool) -> None:
+    print(f"{C['negrita']}🧑 Prompt directo (sin herramientas, solo {FILAS_MUESTRA} filas):{C['reset']}")
+    print(f"{C['gris']}{pregunta}{C['reset']}\n")
+    r = responder_sin_herramientas(pregunta, pensar)
+    print(f"{C['amarillo']}🤖 Respuesta ({r['segundos']:.0f} s):{C['reset']}\n{r['respuesta']}\n")
     print(f"{C['gris']}Compárala con datos/respuestas_correctas.json{C['reset']}")
 
 

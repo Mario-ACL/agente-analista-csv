@@ -13,5 +13,5 @@ salidas/
 .DS_Store
 Thumbs.db
 
-# Configuración local de Claude Code
-.claude/settings.local.json
+# Configuración local de Claude Code (vista previa, permisos)
+.claude/
